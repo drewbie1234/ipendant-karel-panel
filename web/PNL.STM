@@ -1,0 +1,237 @@
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">
+<meta http-equiv="Pragma" content="no-cache"><meta http-equiv="Expires" content="-1">
+<title>Panel</title>
+<!--
+  PNL.STM  iPendant web panel (ES3 only: no let/const, no arrow functions, no Array indexOf, no JSON).
+  Screen 640 x 360.  Layout: top bar 0-30, title 32-54, body 56-279 (620 wide), message line 280-304,
+  button bar 306-360.  No inline-block anywhere: lay out side by side with tables.
+  Reads  /KAREL/PNL_STAT  (KEY=value lines) and writes only through  /KAREL/PNL_REQ?req=<code>.
+  Demo (no controller): PNL.STM?demo=1&scr=home|pos|reg|io|confirm&st=KEY:value;KEY:value&note=text&conn=0
+  (used by the screen-fit check; nothing is sent in demo mode)
+-->
+<style type="text/css">
+*{margin:0;padding:0}
+html,body{width:640px;height:360px;overflow:hidden}
+body{font-family:Arial,Helvetica,sans-serif;background:#e8edf2;color:#102030;position:relative}
+table{border-collapse:collapse}
+td{font-family:Arial,Helvetica,sans-serif;color:#102030}
+.top{position:absolute;left:0;top:0;width:640px;height:30px;background:#16222f;color:#fff;border-bottom:2px solid #4d6075}
+.top td{height:30px;padding:0 6px;white-space:nowrap;font-size:13px;color:#fff}
+.top .nm{font-weight:bold;font-size:16px}
+.chip{font-weight:bold;font-size:12px;padding:1px 6px;background:#2c3e52;color:#fff}
+.chip-g{background:#17702e}.chip-y{background:#f2b705;color:#111}.chip-r{background:#c62828}
+.title{position:absolute;left:10px;top:34px;width:620px;height:20px;overflow:hidden;white-space:nowrap;font-size:18px;font-weight:bold}
+.body{position:absolute;left:10px;top:56px;width:620px;height:223px;overflow:hidden}
+.msg{position:absolute;left:10px;top:281px;width:608px;height:22px;line-height:22px;padding:0 6px;overflow:hidden;white-space:nowrap;font-size:14px;font-weight:bold;background:#ffffff;border:1px solid #a9b4bf}
+.msg-ok{color:#0f5c25}.msg-bad{background:#fde8e8;color:#8e1515;border-color:#c62828}
+.msg-warn{background:#fff4c2;color:#5a4600;border-color:#c9a800}.msg-info{color:#1f4f82}
+.bar{position:absolute;left:0;top:306px;width:640px;height:54px;background:#d3dae1;border-top:1px solid #a9b4bf}
+.bar table{width:628px;margin:5px 6px;table-layout:fixed}
+.bar td{padding:0 3px}
+.btn{height:40px;line-height:40px;border:1px solid #7d8a97;border-bottom:3px solid #56636f;background:#fff;font-size:17px;font-weight:bold;text-align:center;overflow:hidden;white-space:nowrap;cursor:pointer}
+.btn-go{background:#17702e;color:#fff;border-color:#0b3d18}
+.btn-off{background:#eef1f4;color:#9aa6b2;border-color:#c2cad2}
+.tile{height:96px;border:1px solid #7d8a97;border-bottom:3px solid #56636f;background:#fff;text-align:center;cursor:pointer;overflow:hidden}
+.tile b{display:block;font-size:20px;padding-top:24px}
+.tile span{display:block;font-size:13px;color:#3b4a5a;padding-top:4px}
+.grid td{padding:4px}
+.vals td{font-size:18px;height:30px;padding:0 8px;border-bottom:1px solid #c9d1d9;white-space:nowrap}
+.vals td.k{font-weight:bold;color:#3b4a5a;width:40px}
+.big{font-size:40px;font-weight:bold;text-align:center;height:56px;line-height:56px;background:#fff;border:1px solid #a9b4bf;overflow:hidden;white-space:nowrap}
+.res{font-size:22px;font-weight:bold;text-align:center;height:40px;line-height:40px;overflow:hidden;white-space:nowrap}
+.step td{padding:4px}
+.dlg{border:3px solid #f2b705;background:#fff;padding:12px;height:190px;overflow:hidden}
+.dlg b{display:block;font-size:22px;padding-bottom:10px}
+.dlg span{display:block;font-size:16px;line-height:1.3}
+</style>
+<script type="text/javascript">
+// ---- one build number: the same in every KAREL program, the TP launcher and this page
+var PB = 1;
+// ---- the request code: the page writes it, PNL_REQ checks it, PNL_ACT reads it
+var REQ_MUL = 100000;
+// the command table: action number and whether the controller demands a confirm first (must match needs_arm)
+var CMD = {POS: {a: 1, arm: 0}, REG: {a: 2, arm: 0}, DIN: {a: 3, arm: 0}, DOUT: {a: 4, arm: 0},
+  MARK: {a: 5, arm: 1}, CLOSE: {a: 7, arm: 0}, ARM: {a: 8, arm: 0}, DISARM: {a: 9, arm: 0}};
+var REG_MAX = 200, IO_MAX = 512;
+// result codes: the same numbers as the E_ constants in the KAREL programs
+var RT = {0: 'Done', 11: 'Not a known request', 12: 'Number out of range', 13: 'Not confirmed: press the button again',
+  14: 'Could not read the value', 15: 'Watchdog did not start', 16: 'Mismatched files: load every file of one build'};
+function enc(act, arg) { return act * REQ_MUL + arg; }
+function resText(c) { var t = RT[c]; return (t === undefined) ? ('Result ' + c) : t; }
+function parseStat(t) {
+  var lines = ('' + t).split('\n'), o = {}, i, p, k;
+  for (i = 0; i < lines.length; i++) {
+    p = ('' + lines[i]).indexOf('=');
+    if (p > 0) { k = lines[i].substring(0, p).replace(/\s/g, ''); o[k] = lines[i].substring(p + 1).replace(/\r/g, ''); }
+  }
+  return o;
+}
+function num(S, k, d) { var v = S[k]; if (v === undefined || v === '') return d; v = +v; return isNaN(v) ? d : v; }
+function esc(s) { return ('' + s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function builds(S) {
+  var a = num(S, 'BLD', -1), b = num(S, 'AB', -1), w = num(S, 'WB', -1);
+  if (a !== PB) return 'page ' + PB + ', PNL_STAT ' + a;
+  if (b !== -1 && b !== PB) return 'page ' + PB + ', PNL_ACT ' + b;
+  if (w !== -1 && w !== PB) return 'page ' + PB + ', PNL_WDG ' + w;
+  return '';
+}
+// the status line: one message, the most important first.  L: {conn, fails, waiting, hbStale, note}
+function msgLine(S, L) {
+  var b;
+  if (!L.conn) return {c: 'bad', t: 'No answer from the controller (' + L.fails + ' tries). Nothing was sent.'};
+  b = builds(S);
+  if (b) return {c: 'bad', t: 'Mismatched files: ' + b + '. Load every file of one build.'};
+  if (num(S, 'SCR', 0) === 99) return {c: 'info', t: 'Panel closed. To open it: select PNL_UI, hold SHIFT, press FWD.'};
+  if (S.UI === 'G') return {c: 'warn', t: 'PNL_UI is not running: select PNL_UI, hold SHIFT, press FWD.'};
+  if (S.UI === 'P') return {c: 'warn', t: 'PNL_UI is paused: hold SHIFT and press FWD to go on.'};
+  if (S.UI === 'U') return {c: 'warn', t: 'PNL_UI status not read: wait, or check the controller.'};
+  if (L.hbStale) return {c: 'warn', t: 'Watchdog not running: close the panel and start PNL_UI again.'};
+  if (L.note) return {c: 'info', t: L.note};
+  if (L.waiting) return {c: 'info', t: 'Sent: waiting for the controller.'};
+  if (num(S, 'RES', 0) !== 0) return {c: 'bad', t: resText(num(S, 'RES', 0))};
+  if (S.TXT) return {c: 'ok', t: S.TXT};
+  return {c: 'ok', t: 'Ready'};
+}
+// ---- page state (nothing below runs outside a browser)
+var S = {}, scr = 'home', ok = false, fails = 0, busy = false, waitSeq = -1, sentAt = 0, note = '', demo = false;
+var hbLast = -1, hbAt = 0, regNo = 1, ioNo = 1, ioDo = 0, armAt = 0, pend = '', pollT = null;
+function now() { return new Date().getTime(); }
+function xhr() { try { return new XMLHttpRequest(); } catch (e) { try { return new ActiveXObject('Microsoft.XMLHTTP'); } catch (e2) { return null; } } }
+function get(url, cb) {
+  var r = xhr(), done = false;
+  if (!r) { cb(false, ''); return; }
+  r.onreadystatechange = function () { if (r.readyState === 4 && !done) { done = true; cb(r.status === 200, r.responseText); } };
+  try { r.open('GET', url + (('' + url).indexOf('?') < 0 ? '?' : '&') + 't=' + now(), true); r.send(null); } catch (e) { done = true; cb(false, ''); }
+}
+function canWrite() { return ok && !busy && waitSeq < 0 && num(S, 'REQ', 1) === 0 && S.UI === 'R' && num(S, 'SCR', 0) !== 99; }
+function send(code) {
+  if (demo) { note = 'Demo: would send ' + code; draw(); return; }
+  if (!canWrite()) { note = 'Not sent: the panel is busy or PNL_UI is not running.'; draw(); return; }
+  busy = true; note = '';
+  get('/KAREL/PNL_REQ?req=' + code, function (good, t) {
+    busy = false;
+    var a = ('' + t).split(',')[0];
+    if (good && a === 'OK') { waitSeq = num(S, 'SEQ', 0); sentAt = now(); }
+    else if (good && a === 'BUSY') note = 'Not sent: the last request is still running.';
+    else note = 'Not sent: the controller did not accept it.';
+    draw();
+  });
+}
+function press(name, arg) {
+  var c = CMD[name];
+  if (c.arm) { pend = name; send(enc(CMD.ARM.a, c.a)); return; }
+  send(enc(c.a, arg));
+}
+function confirmYes() { var t = num(S, 'TOK', 0); var c = CMD[pend]; pend = ''; scr = 'home'; send(enc(c.a, t)); }
+function confirmNo() { pend = ''; scr = 'home'; send(enc(CMD.DISARM.a, 0)); }
+function done() {          // the controller has handled the last request
+  waitSeq = -1;
+  if (pend && num(S, 'RES', 1) === 0 && num(S, 'ARM', 0) === CMD[pend].a) { scr = 'confirm'; armAt = now(); }
+  else if (pend) pend = '';
+}
+function poll() {
+  if (pollT !== null) { clearTimeout(pollT); pollT = null; }
+  get('/KAREL/PNL_STAT', function (good, t) {
+    if (good) {
+      S = parseStat(t); ok = true; fails = 0;
+      var hb = num(S, 'HB', -1);
+      if (hb !== hbLast) { hbLast = hb; hbAt = now(); }
+      if (waitSeq >= 0 && num(S, 'SEQ', 0) !== waitSeq) done();
+      if (waitSeq >= 0 && now() - sentAt > 8000) { waitSeq = -1; note = 'No answer to the request: is PNL_UI running?'; }
+    } else { fails++; if (fails >= 3) ok = false; }
+    if (scr === 'confirm' && now() - armAt > 10000) { scr = 'home'; pend = ''; note = 'Confirm timed out: nothing was done.'; }
+    draw();
+    pollT = setTimeout(poll, 500);
+  });
+}
+// ---- drawing
+function btn(label, js, cls) { return '<div class="btn' + (cls ? ' ' + cls : '') + '" onclick="' + js + '">' + esc(label) + '</div>'; }
+function bar(cells) {
+  var h = '<table><tr>', i;
+  for (i = 0; i < 5; i++) h += '<td>' + (cells[i] || '') + '</td>';
+  return h + '</tr></table>';
+}
+function tile(t, s, js) { return '<div class="tile" onclick="' + js + '"><b>' + esc(t) + '</b><span>' + esc(s) + '</span></div>'; }
+function stepper(v, fn) {
+  return '<table class="step" width="100%"><tr><td width="16%">' + btn('-10', fn + '(-10)') + '</td><td width="16%">' + btn('-1', fn + '(-1)') +
+    '</td><td><div class="big">' + esc(v) + '</div></td><td width="16%">' + btn('+1', fn + '(1)') + '</td><td width="16%">' + btn('+10', fn + '(10)') + '</td></tr></table>';
+}
+function lastRes(act) { return (num(S, 'ACT', 0) === act && num(S, 'RES', 1) === 0 && S.TXT) ? S.TXT : '-'; }
+function view() {
+  var h = '', t = '', b = [], pv, i, K;
+  if (scr === 'home') {
+    t = 'Panel';
+    h = '<table class="grid" width="100%"><tr><td width="50%">' + tile('Position', 'Read where the robot is', "go('pos')") + '</td><td>' +
+      tile('Register', 'Read one register', "go('reg')") + '</td></tr><tr><td>' + tile('I/O', 'Read one input or output', "go('io')") +
+      '</td><td>' + tile('Log marker', 'Write a line in the panel log', "press('MARK',0)") + '</td></tr></table>';
+    b = ['', '', '', '', btn('Close', "press('CLOSE',0)")];
+  } else if (scr === 'pos') {
+    t = 'Position (current frames)';
+    pv = (S.PV || '').split(','); K = ['X', 'Y', 'Z', 'W', 'P', 'R', 'J1', 'J2', 'J3', 'J4', 'J5', 'J6'];
+    h = '<table class="vals" width="100%">';
+    for (i = 0; i < 6; i++) h += '<tr><td class="k">' + K[i] + '</td><td>' + esc(pv[i] || '-') + '</td><td class="k">' + K[i + 6] + '</td><td>' + esc(pv[i + 6] || '-') + '</td></tr>';
+    h += '</table>';
+    b = [btn('Read', "press('POS',0)", 'btn-go'), '', '', '', btn('Back', "go('home')")];
+  } else if (scr === 'reg') {
+    t = 'Register';
+    h = stepper('R[' + regNo + ']', 'regStep') + '<div class="res">' + esc(lastRes(CMD.REG.a)) + '</div>';
+    b = [btn('Read', "press('REG',regNo)", 'btn-go'), '', '', '', btn('Back', "go('home')")];
+  } else if (scr === 'io') {
+    t = 'Input or output';
+    h = stepper((ioDo ? 'DO[' : 'DI[') + ioNo + ']', 'ioStep') + '<div class="res">' + esc(lastRes(ioDo ? CMD.DOUT.a : CMD.DIN.a)) + '</div>';
+    b = [btn('Read', "press(ioDo?'DOUT':'DIN',ioNo)", 'btn-go'), btn(ioDo ? 'Show DI' : 'Show DO', 'ioSwap()'), '', '', btn('Back', "go('home')")];
+  } else if (scr === 'confirm') {
+    t = 'Confirm';
+    h = '<div class="dlg"><b>Write a marker line in the panel log?</b><span>It adds one line to the panel log file. Nothing on the robot changes. ' +
+      'Press Confirm within 10 seconds, or Cancel.</span></div>';
+    b = [btn('Confirm', 'confirmYes()', 'btn-go'), '', '', '', btn('Cancel', 'confirmNo()')];
+  }
+  return {t: t, h: h, b: bar(b)};
+}
+function topBar() {
+  var ui = S.UI === 'R' ? '<span class="chip chip-g">RUNNING</span>' : S.UI === 'P' ? '<span class="chip chip-y">PAUSED</span>' :
+    '<span class="chip chip-r">NOT RUNNING</span>';
+  return '<table width="100%"><tr><td class="nm">PANEL</td><td>build ' + PB + '</td><td align="right">' +
+    (ok ? ui : '<span class="chip chip-r">NO LINK</span>') + '</td></tr></table>';
+}
+function draw() {
+  var v = view(), m = msgLine(S, {conn: ok, fails: fails, waiting: waitSeq >= 0 || busy, hbStale: ok && !demo && now() - hbAt > 3000, note: note});
+  document.getElementById('top').innerHTML = topBar();
+  document.getElementById('title').innerHTML = esc(v.t);
+  document.getElementById('app').innerHTML = v.h;
+  document.getElementById('bar').innerHTML = v.b;
+  var e = document.getElementById('msg'); e.className = 'msg msg-' + m.c; e.innerHTML = esc(m.t);
+}
+function go(s) { scr = s; note = ''; draw(); }
+function regStep(d) { regNo += d; if (regNo < 1) regNo = 1; if (regNo > REG_MAX) regNo = REG_MAX; draw(); }
+function ioStep(d) { ioNo += d; if (ioNo < 1) ioNo = 1; if (ioNo > IO_MAX) ioNo = IO_MAX; draw(); }
+function ioSwap() { ioDo = ioDo ? 0 : 1; draw(); }
+function qarg(k) {
+  var q = location.search.substring(1).split('&'), i, p;
+  for (i = 0; i < q.length; i++) { p = q[i].split('='); if (p[0] === k) return decodeURIComponent(p.slice(1).join('=')); }
+  return '';
+}
+function start() {
+  if (qarg('demo') === '1') {
+    demo = true; ok = true; scr = qarg('scr') || 'home';
+    var st = qarg('st').split(';'), i, p;
+    S = {BLD: '' + PB, AB: '' + PB, WB: '' + PB, UI: 'R', SCR: '1', REQ: '0', RES: '0', SEQ: '0', HB: '1'};
+    for (i = 0; i < st.length; i++) { p = ('' + st[i]).indexOf(':'); if (p > 0) S[st[i].substring(0, p)] = st[i].substring(p + 1); }
+    if (qarg('reg')) regNo = +qarg('reg');
+    if (qarg('io')) ioNo = +qarg('io');
+    if (qarg('do') === '1') ioDo = 1;
+    note = qarg('note');
+    draw(); return;
+  }
+  draw(); poll();
+}
+window.onload = start;
+</script>
+</head>
+<body>
+<div class="top" id="top"></div>
+<div class="title" id="title"></div>
+<div class="body" id="app"></div>
+<div class="msg" id="msg"></div>
+<div class="bar" id="bar"></div>
+</body></html>

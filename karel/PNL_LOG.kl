@@ -1,0 +1,23 @@
+-- =====================================================================
+--  PNL_LOG.KL   %INCLUDE file: one CSV line in the panel log.
+--  Not a program. Untick it in Build All.  Include it after PNL_UTL.
+--
+--  The including program must declare  log_f : FILE  (program VAR) and
+--  CONST LOG_FILE (for example 'FR:PNL_LOG.CSV'), and use
+--  %ENVIRONMENT TIM.
+--
+--  Columns: time, what, argument, result.  A log write that fails is
+--  ignored on purpose: the log must never stop the panel.
+-- =====================================================================
+ROUTINE log_ln(what : STRING; arg, res : INTEGER)
+  VAR ts : STRING[24]
+      tv : INTEGER
+  BEGIN
+    GET_TIME(tv)
+    CNV_TIME_STR(tv, ts)
+    OPEN FILE log_f ('AP', LOG_FILE)
+    IF IO_STATUS(log_f) = 0 THEN
+      WRITE log_f (ts, ',', what, ',', i_s(arg), ',', i_s(res), CR)
+      CLOSE FILE log_f
+    ENDIF
+  END log_ln

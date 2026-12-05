@@ -1,0 +1,55 @@
+-- =====================================================================
+--  PNL_UTL.KL   %INCLUDE file: text helpers.
+--  Not a program. Untick it in Build All.
+--  The including program must use %ENVIRONMENT STRNG and REGOPE.
+--  get_r answers 0 when the register cannot be read.
+-- =====================================================================
+ROUTINE trim(t : STRING)
+  VAR i : INTEGER
+  BEGIN
+    IF STR_LEN(t) = 0 THEN
+      RETURN
+    ENDIF
+    i = 1
+    WHILE (i < STR_LEN(t)) AND (SUB_STR(t, i, 1) = ' ') DO
+      i = i + 1
+    ENDWHILE
+    t = SUB_STR(t, i, STR_LEN(t) - i + 1)
+  END trim
+
+ROUTINE i_s(v : INTEGER) : STRING
+  VAR t : STRING[16]
+  BEGIN
+    CNV_INT_STR(v, 10, 10, t)
+    trim(t)
+    RETURN(t)
+  END i_s
+
+ROUTINE r_s(v : REAL) : STRING
+  VAR t : STRING[16]
+  BEGIN
+    CNV_REAL_STR(v, 10, 2, t)
+    trim(t)
+    RETURN(t)
+  END r_s
+
+ROUTINE set_r(n, v : INTEGER)
+  VAR st : INTEGER
+  BEGIN
+    SET_INT_REG(n, v, st)
+  END set_r
+
+ROUTINE get_r(n : INTEGER) : INTEGER
+  VAR rf : BOOLEAN
+      iv, st : INTEGER
+      rv : REAL
+  BEGIN
+    GET_REG(n, rf, iv, rv, st)
+    IF st <> 0 THEN
+      RETURN(0)
+    ENDIF
+    IF rf THEN
+      RETURN(ROUND(rv))
+    ENDIF
+    RETURN(iv)
+  END get_r

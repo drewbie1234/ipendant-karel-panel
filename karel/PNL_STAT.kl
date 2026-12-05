@@ -1,0 +1,135 @@
+-- =====================================================================
+--  PNL_STAT.KL   Status for the web page.  READ ONLY: it writes no
+--  register, output, program or variable of another program.
+--
+--  The page asks for  /KAREL/PNL_STAT  about every 500 ms.  The
+--  controller web server runs this program and sends back the file it
+--  writes (OUT_FILE; the file name the web server returns for KAREL
+--  output is to be checked in ROBOGUIDE on your software version).
+--  Format: one  KEY=value  line per item, plain text.
+--
+--  Keys
+--    BLD  this program's BUILD_NO       AB  PNL_ACT build (-1 not read)
+--    WB   PNL_WDG build (-1 not read)
+--    REQ SCR RES SEQ HB   the panel registers
+--    UI   PNL_UI task:  R running, P paused, G gone, U not read
+--    WD   PNL_WDG task: the same letters
+--    ACT  last action   ARM armed action   TOK confirm token
+--    TXT  last result text                 PV  position values (CSV)
+-- =====================================================================
+PROGRAM PNL_STAT
+%COMMENT = 'Panel status'
+%STACKSIZE = 2000
+%NOLOCKGROUP
+%NOBUSYLAMP
+%NOPAUSE = ERROR + COMMAND + TPENABLE
+%ENVIRONMENT SYSDEF
+%ENVIRONMENT STRNG
+%ENVIRONMENT BYNAM
+%ENVIRONMENT REGOPE
+%INCLUDE kliotyps
+
+CONST
+  BUILD_NO = 1
+  R_REQ    = 140
+  R_SCR    = 141
+  R_RES    = 142
+  R_SEQ    = 143
+  R_HB     = 144
+  TS_MAXU  = 10
+  ST_NOTSK = 7073
+  TS_UNK   = -99
+  OUT_FILE = 'RD:RESPONSE.HTM'
+VAR
+  f : FILE
+  nu : INTEGER
+  iv, st, entry : INTEGER
+  sv : STRING[160]
+
+%INCLUDE PNL_UTL
+%INCLUDE PNL_TSK
+
+ROUTINE put_i(key : STRING; v : INTEGER)
+  BEGIN
+    WRITE f (key, '=', i_s(v), CR)
+  END put_i
+
+ROUTINE put_reg(key : STRING; n : INTEGER)
+  VAR rf : BOOLEAN
+      v, s2 : INTEGER
+      rv : REAL
+  BEGIN
+    GET_REG(n, rf, v, rv, s2)
+    IF s2 <> 0 THEN
+      WRITE f (key, '=', CR)                 -- not read: the page shows it as unknown
+      RETURN
+    ENDIF
+    IF rf THEN
+      v = ROUND(rv)
+    ENDIF
+    put_i(key, v)
+  END put_reg
+
+ROUTINE put_vi(key, prog, vname : STRING)    -- an INTEGER of another program, -1 if not read
+  VAR v, s2, e2 : INTEGER
+  BEGIN
+    GET_VAR(e2, prog, vname, v, s2)
+    IF s2 <> 0 THEN
+      v = -1
+    ENDIF
+    put_i(key, v)
+  END put_vi
+
+ROUTINE put_vs(key, prog, vname : STRING)    -- a STRING of another program, empty if not read
+  VAR s2, e2 : INTEGER
+  BEGIN
+    sv = ''
+    GET_VAR(e2, prog, vname, sv, s2)
+    IF s2 <> 0 THEN
+      sv = ''
+    ENDIF
+    WRITE f (key, '=', sv, CR)
+  END put_vs
+
+ROUTINE put_ts(key, name : STRING)
+  VAR v : INTEGER
+  BEGIN
+    nu = 0
+    v = tsk_st(name, nu)
+    IF v = PG_RUNNING THEN
+      WRITE f (key, '=R', CR)
+      RETURN
+    ENDIF
+    IF v = PG_PAUSED THEN
+      WRITE f (key, '=P', CR)
+      RETURN
+    ENDIF
+    IF v = TS_UNK THEN
+      WRITE f (key, '=U', CR)
+      RETURN
+    ENDIF
+    WRITE f (key, '=G', CR)
+  END put_ts
+
+BEGIN
+  OPEN FILE f ('RW', OUT_FILE)
+  IF IO_STATUS(f) <> 0 THEN
+    RETURN
+  ENDIF
+  put_i('BLD', BUILD_NO)
+  put_vi('AB', 'PNL_ACT', 'AC_BLD')
+  put_vi('WB', 'PNL_WDG', 'WD_BLD')
+  put_reg('REQ', R_REQ)
+  put_reg('SCR', R_SCR)
+  put_reg('RES', R_RES)
+  put_reg('SEQ', R_SEQ)
+  put_reg('HB', R_HB)
+  put_ts('UI', 'PNL_UI')
+  put_ts('WD', 'PNL_WDG')
+  put_vi('ACT', 'PNL_ACT', 'AC_ACT')
+  put_vi('ARM', 'PNL_ACT', 'AC_ARM')
+  put_vi('TOK', 'PNL_ACT', 'AC_TOK')
+  put_vs('TXT', 'PNL_ACT', 'AC_TXT')
+  put_vs('PV', 'PNL_ACT', 'AC_PV')
+  CLOSE FILE f
+END PNL_STAT

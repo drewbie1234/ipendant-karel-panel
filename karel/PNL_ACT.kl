@@ -1,0 +1,293 @@
+-- =====================================================================
+--  PNL_ACT.KL   Panel actions: the button -> KAREL dispatch.
+--  Called by the TP launcher PNL_UI (CALL PNL_ACT('cmd', n)).
+--
+--  Commands (first TP argument):
+--    'VERSION' n  n is the TP build number; refused (E_BUILD) when it is
+--                 not BUILD_NO, so mixed files are found at once.
+--    'START'      starts the watchdog PNL_WDG unless it already runs.
+--    'REQ'        handles the request the page left in R[R_REQ].
+--  Every command sets R[R_RES] (0 done, else a result code).  'REQ' also
+--  adds 1 to R[R_SEQ], so the page can see that its request was handled.
+--
+--  Request code (written by the page, checked by PNL_REQ, read here):
+--    req = action * 100000 + argument     (argument 0 .. 99999)
+--  Actions (all READ ONLY: nothing here moves the robot, sets an output,
+--  writes a register other than the panel's own, or changes a frame):
+--    1 A_POS    read the current position and joint angles
+--    2 A_REG    read R[argument]
+--    3 A_DIN    read DI[argument]
+--    4 A_DOUT   read DO[argument]
+--    5 A_MARK   write a marker line to the panel log (needs a confirm)
+--    7 A_CLOSE  close the panel (R[R_SCR] = SCR_CLOSE)
+--    8 A_ARM    arm the action in the argument; answers a token
+--    9 A_DISARM cancel an armed action
+--  Confirm step: an action for which needs_arm is TRUE runs only when the
+--  request just before it armed that same action, and its argument is
+--  the token that arming answered.  Any other request clears the arm.
+--  The page's own table of which buttons confirm must agree with
+--  needs_arm (the checker tests this).
+-- =====================================================================
+PROGRAM PNL_ACT
+%COMMENT = 'Panel actions'
+%STACKSIZE = 2000
+%NOLOCKGROUP
+%NOBUSYLAMP
+%ENVIRONMENT SYSDEF
+%ENVIRONMENT TIM
+%ENVIRONMENT STRNG
+%ENVIRONMENT REGOPE
+%ENVIRONMENT TPE
+%ENVIRONMENT MOTN
+%ENVIRONMENT IOSETUP
+%INCLUDE kliotyps
+
+CONST
+  BUILD_NO = 1
+  R_REQ    = 140
+  R_SCR    = 141
+  R_RES    = 142
+  R_SEQ    = 143
+  SCR_CLOSE = 99
+  REQ_MUL  = 100000
+  A_POS    = 1
+  A_REG    = 2
+  A_DIN    = 3
+  A_DOUT   = 4
+  A_MARK   = 5
+  A_CLOSE  = 7
+  A_ARM    = 8
+  A_DISARM = 9
+  REG_MAX  = 200
+  IO_MAX   = 512
+  E_OK     = 0
+  E_BADREQ = 11
+  E_RANGE  = 12
+  E_NOARM  = 13
+  E_READ   = 14
+  E_WDG    = 15
+  E_BUILD  = 16
+  TS_MAXU  = 10
+  ST_NOTSK = 7073
+  TS_UNK   = -99
+  LOG_FILE = 'FR:PNL_LOG.CSV'
+VAR
+  log_f : FILE
+  ac_bld : INTEGER
+  ac_arm : INTEGER
+  ac_tok : INTEGER
+  ac_n : INTEGER
+  ac_act : INTEGER
+  ac_arg : INTEGER
+  ac_txt : STRING[64]
+  ac_pv : STRING[160]
+  wd_nu : INTEGER
+  cp : XYZWPREXT
+  jp : JOINTPOS
+  ja : ARRAY[9] OF REAL
+  dt, iv, st, res : INTEGER
+  rv : REAL
+  cmd : STRING[16]
+  sv : STRING[16]
+
+%INCLUDE PNL_UTL
+%INCLUDE PNL_LOG
+%INCLUDE PNL_TSK
+
+-- The confirm table: TRUE for every action that needs a confirm.
+ROUTINE needs_arm(act : INTEGER) : BOOLEAN
+  BEGIN
+    RETURN(act = A_MARK)
+  END needs_arm
+
+ROUTINE do_pos : INTEGER
+  VAR st, k : INTEGER
+  BEGIN
+    cp = CURPOS(0, 0, 1)
+    jp = CURJPOS(0, 0, 1)
+    CNV_JPOS_REL(jp, ja, st)
+    IF st <> 0 THEN
+      RETURN(E_READ)
+    ENDIF
+    ac_pv = r_s(cp.x) + ',' + r_s(cp.y) + ',' + r_s(cp.z)
+    ac_pv = ac_pv + ',' + r_s(cp.w) + ',' + r_s(cp.p) + ',' + r_s(cp.r)
+    FOR k = 1 TO 6 DO
+      ac_pv = ac_pv + ',' + r_s(ja[k])
+    ENDFOR
+    ac_txt = 'Position read'
+    RETURN(E_OK)
+  END do_pos
+
+ROUTINE do_reg(n : INTEGER) : INTEGER
+  VAR rf : BOOLEAN
+      iv, st : INTEGER
+      rv : REAL
+  BEGIN
+    IF (n < 1) OR (n > REG_MAX) THEN
+      RETURN(E_RANGE)
+    ENDIF
+    GET_REG(n, rf, iv, rv, st)
+    IF st <> 0 THEN
+      RETURN(E_READ)
+    ENDIF
+    IF rf THEN
+      ac_txt = 'R[' + i_s(n) + '] = ' + r_s(rv)
+    ELSE
+      ac_txt = 'R[' + i_s(n) + '] = ' + i_s(iv)
+    ENDIF
+    RETURN(E_OK)
+  END do_reg
+
+ROUTINE do_io(typ, n : INTEGER; nm : STRING) : INTEGER
+  VAR v, st : INTEGER
+  BEGIN
+    IF (n < 1) OR (n > IO_MAX) THEN
+      RETURN(E_RANGE)
+    ENDIF
+    GET_PORT_VAL(typ, n, v, st)
+    IF st <> 0 THEN
+      RETURN(E_READ)
+    ENDIF
+    IF v = 0 THEN
+      ac_txt = nm + '[' + i_s(n) + '] OFF'
+    ELSE
+      ac_txt = nm + '[' + i_s(n) + '] ON'
+    ENDIF
+    RETURN(E_OK)
+  END do_io
+
+ROUTINE do_req : INTEGER
+  VAR req, act, arg, armd, tok : INTEGER
+  BEGIN
+    req = get_r(R_REQ)
+    act = req DIV REQ_MUL
+    arg = req MOD REQ_MUL
+    ac_act = act
+    ac_arg = arg
+    armd = ac_arm
+    tok = ac_tok
+    ac_arm = 0                               -- an arm lasts for the next request only
+    ac_tok = 0
+    IF (req <= 0) OR (act < 1) OR (act > 9) THEN
+      RETURN(E_BADREQ)
+    ENDIF
+    IF needs_arm(act) THEN
+      IF (armd <> act) OR (arg <> tok) OR (tok = 0) THEN
+        RETURN(E_NOARM)
+      ENDIF
+    ENDIF
+    SELECT act OF
+      CASE (1): RETURN(do_pos)
+      CASE (2): RETURN(do_reg(arg))
+      CASE (3): RETURN(do_io(io_din, arg, 'DI'))
+      CASE (4): RETURN(do_io(io_dout, arg, 'DO'))
+      CASE (5):
+        log_ln('MARK', arg, 0)
+        ac_txt = 'Marker written to the log'
+        RETURN(E_OK)
+      CASE (7):
+        set_r(R_SCR, SCR_CLOSE)
+        ac_txt = 'Panel closed'
+        RETURN(E_OK)
+      CASE (8):
+        IF NOT needs_arm(arg) THEN
+          RETURN(E_BADREQ)
+        ENDIF
+        ac_n = (ac_n + 1) MOD 900
+        ac_arm = arg
+        ac_tok = 100 + ac_n
+        ac_txt = 'Waiting for confirm'
+        RETURN(E_OK)
+      CASE (9):
+        ac_txt = 'Cancelled'
+        RETURN(E_OK)
+      ELSE:
+        RETURN(E_BADREQ)
+    ENDSELECT
+  END do_req
+
+-- KAREL program variables start uninitialised, and reading one is a
+-- run-time error: give each one a value before anything reads it.
+ROUTINE init_vars
+  BEGIN
+    IF UNINIT(ac_bld) THEN
+      ac_bld = -1
+    ENDIF
+    IF UNINIT(ac_arm) THEN
+      ac_arm = 0
+    ENDIF
+    IF UNINIT(ac_tok) THEN
+      ac_tok = 0
+    ENDIF
+    IF UNINIT(ac_n) THEN
+      ac_n = 0
+    ENDIF
+    IF UNINIT(ac_act) THEN
+      ac_act = 0
+    ENDIF
+    IF UNINIT(ac_arg) THEN
+      ac_arg = 0
+    ENDIF
+    IF UNINIT(ac_txt) THEN
+      ac_txt = ''
+    ENDIF
+    IF UNINIT(ac_pv) THEN
+      ac_pv = ''
+    ENDIF
+  END init_vars
+
+ROUTINE start_wd : INTEGER
+  VAR iv, st : INTEGER
+  BEGIN
+    wd_nu = 0
+    iv = tsk_st('PNL_WDG', wd_nu)
+    IF (iv = PG_RUNNING) OR (iv = PG_PAUSED) THEN
+      RETURN(E_OK)                           -- already running
+    ENDIF
+    RUN_TASK('PNL_WDG', 0, FALSE, FALSE, 0, st)
+    IF st <> 0 THEN
+      RETURN(E_WDG)
+    ENDIF
+    RETURN(E_OK)
+  END start_wd
+
+BEGIN
+  init_vars
+  GET_TPE_PRM(1, dt, iv, rv, cmd, st)
+  IF (st <> 0) OR (dt <> 3) THEN
+    set_r(R_RES, E_BADREQ)
+    RETURN
+  ENDIF
+  GET_TPE_PRM(2, dt, iv, rv, sv, st)
+  IF (st <> 0) OR (dt <> 1) THEN
+    iv = 0
+  ENDIF
+  res = E_BADREQ
+  IF cmd = 'VERSION' THEN
+    ac_bld = -1
+    res = E_BUILD
+    IF iv = BUILD_NO THEN
+      ac_bld = BUILD_NO
+      res = E_OK
+    ENDIF
+    log_ln('VERSION', iv, res)
+  ENDIF
+  IF cmd = 'START' THEN
+    ac_arm = 0
+    ac_tok = 0
+    ac_txt = ''
+    ac_pv = ''
+    res = start_wd
+    log_ln('START', 0, res)
+  ENDIF
+  IF cmd = 'REQ' THEN
+    ac_txt = ''
+    res = do_req
+    IF ac_act <> A_POS THEN
+      ac_pv = ''
+    ENDIF
+    log_ln('REQ', ac_act * REQ_MUL + ac_arg, res)
+    set_r(R_SEQ, (get_r(R_SEQ) + 1) MOD 10000)
+  ENDIF
+  set_r(R_RES, res)
+END PNL_ACT

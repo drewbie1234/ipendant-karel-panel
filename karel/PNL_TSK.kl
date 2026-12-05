@@ -1,0 +1,47 @@
+-- =====================================================================
+--  PNL_TSK.KL   %INCLUDE file: the one task-status rule.
+--  Not a program. Untick it in Build All; it is translated as part of
+--  every program that has  %INCLUDE PNL_TSK.
+--
+--  The including program must declare (CONST):
+--    TS_MAXU   passes a status may stay unread before it counts as gone
+--    ST_NOTSK  the GET_TSK_INFO status for "no such task"
+--              (to be checked in ROBOGUIDE on your software version)
+--    TS_UNK    the answer while a status is unread (any value that is
+--              not PG_RUNNING, PG_PAUSED or PG_ABORTED)
+--  and %INCLUDE kliotyps (PG_RUNNING, PG_PAUSED, PG_ABORTED, TSK_STATUS).
+--
+--  The rule (fail closed, never wait for ever):
+--  - A task is alive only when its status is read and is running or
+--    paused.
+--  - Aborted, no such task, loaded but never run, and any other code
+--    all count as gone.  The exact code a loaded but never-run program
+--    gives does not matter, so it does not need to be known.
+--  - A status that cannot be read counts as alive for fewer than TS_MAXU
+--    calls in a row, then as gone.  nu is the caller's counter of calls
+--    in a row that could not read the status: keep one per watched task
+--    and call tsk_st once per pass for each task.
+-- =====================================================================
+ROUTINE tsk_st(name : STRING; nu : INTEGER) : INTEGER
+  VAR tno, iv, st : INTEGER
+      sv : STRING[16]
+  BEGIN
+    tno = 0
+    iv = 0
+    st = 0
+    GET_TSK_INFO(name, tno, TSK_STATUS, iv, sv, st)
+    IF (st <> 0) AND (st <> ST_NOTSK) THEN
+      nu = nu + 1
+      IF nu < TS_MAXU THEN
+        RETURN(TS_UNK)
+      ENDIF
+      RETURN(PG_ABORTED)
+    ENDIF
+    nu = 0
+    IF st = 0 THEN
+      IF (iv = PG_RUNNING) OR (iv = PG_PAUSED) THEN
+        RETURN(iv)
+      ENDIF
+    ENDIF
+    RETURN(PG_ABORTED)
+  END tsk_st

@@ -1,0 +1,5 @@
+# The controller files keep their CRLF line ends exactly as written
+*.kl -text
+*.ls -text
+*.STM -text
+*.stm -text

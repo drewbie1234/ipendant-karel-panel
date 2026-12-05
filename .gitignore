@@ -1,0 +1,14 @@
+# Controller and tool output
+*.PC
+*.pc
+*.VR
+*.vr
+*.TP
+*.tp
+*.CSV
+*.csv
+# Editors and OS
+*.swp
+*~
+.DS_Store
+Thumbs.db

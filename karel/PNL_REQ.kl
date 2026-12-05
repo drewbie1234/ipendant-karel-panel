@@ -1,0 +1,104 @@
+-- =====================================================================
+--  PNL_REQ.KL   Web request handler: the page's only way to write.
+--  The page asks for  /KAREL/PNL_REQ?req=<code>  (and a cache-buster).
+--  The controller web server copies each URL parameter into the program
+--  STRING variable of the same name before it runs this program (to be
+--  checked in ROBOGUIDE on your software version).
+--
+--  It writes R[R_REQ] only when R[R_REQ] is 0 (the TP launcher has
+--  finished the last request) and only a code that decodes to a known
+--  action with an argument in range.  Answer (one line):
+--    OK,<build>      written
+--    BUSY,<build>    the last request is still being handled; nothing written
+--    BAD,<build>     not a valid code; nothing written
+--  It never writes anything else.
+-- =====================================================================
+PROGRAM PNL_REQ
+%COMMENT = 'Panel request'
+%STACKSIZE = 2000
+%NOLOCKGROUP
+%NOBUSYLAMP
+%NOPAUSE = ERROR + COMMAND + TPENABLE
+%ENVIRONMENT SYSDEF
+%ENVIRONMENT STRNG
+%ENVIRONMENT REGOPE
+
+CONST
+  BUILD_NO = 1
+  R_REQ    = 140
+  REQ_MUL  = 100000
+  A_POS    = 1
+  A_REG    = 2
+  A_DIN    = 3
+  A_DOUT   = 4
+  A_MARK   = 5
+  A_CLOSE  = 7
+  A_ARM    = 8
+  A_DISARM = 9
+  REG_MAX  = 200
+  IO_MAX   = 512
+  OUT_FILE = 'RD:RESPONSE.HTM'
+VAR
+  req : STRING[12]
+  f : FILE
+  code, st, iv : INTEGER
+  rf : BOOLEAN
+  rv : REAL
+  ans : STRING[8]
+
+%INCLUDE PNL_UTL
+
+-- TRUE when code decodes to a known action with an argument in range.
+-- This is the checker of the code the page writes: it must accept every
+-- code the page can send and nothing else (the checker tests both sides).
+ROUTINE code_ok(c : INTEGER) : BOOLEAN
+  VAR act, arg : INTEGER
+  BEGIN
+    IF c <= 0 THEN
+      RETURN(FALSE)
+    ENDIF
+    act = c DIV REQ_MUL
+    arg = c MOD REQ_MUL
+    SELECT act OF
+      CASE (1, 7, 9): RETURN(arg = 0)
+      CASE (2): RETURN((arg >= 1) AND (arg <= REG_MAX))
+      CASE (3, 4): RETURN((arg >= 1) AND (arg <= IO_MAX))
+      CASE (5): RETURN((arg >= 100) AND (arg <= 999))
+      CASE (8): RETURN(arg = A_MARK)
+      ELSE:
+        RETURN(FALSE)
+    ENDSELECT
+  END code_ok
+
+BEGIN
+  ans = 'BAD'
+  code = 0
+  st = 1
+  IF UNINIT(req) THEN
+    req = ''                                 -- no parameter in the URL
+  ENDIF
+  IF STR_LEN(req) > 0 THEN
+    CNV_STR_INT(req, code)
+    st = 0
+    IF UNINIT(code) THEN
+      code = 0                               -- not a number
+    ENDIF
+  ENDIF
+  req = ''                                   -- used once
+  IF (st = 0) AND code_ok(code) THEN
+    GET_REG(R_REQ, rf, iv, rv, st)
+    IF (st = 0) AND (NOT rf) AND (iv = 0) THEN
+      SET_INT_REG(R_REQ, code, st)
+      IF st = 0 THEN
+        ans = 'OK'
+      ENDIF
+    ELSE
+      ans = 'BUSY'
+    ENDIF
+  ENDIF
+  OPEN FILE f ('RW', OUT_FILE)
+  IF IO_STATUS(f) = 0 THEN
+    WRITE f (ans, ',', i_s(BUILD_NO), CR)
+    CLOSE FILE f
+  ENDIF
+END PNL_REQ
