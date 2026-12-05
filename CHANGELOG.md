@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1, 2026-12-05
+
+- README rewritten for GitHub, with screenshots of the page in demo mode (made-up example values).
+
 ## 0.1.0 (build 1), 2026-12-05
 
 First public-ready version, cleaned and generalised from a larger, site-specific pendant panel.
